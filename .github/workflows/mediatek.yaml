@@ -1,0 +1,162 @@
+name: Build llama.cpp for Android (MediaTek Dimensity / Mali GPU + Vulkan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: 'llama.cpp branch, tag, or commit SHA'
+        required: false
+        default: 'master'
+      android_api:
+        description: 'Android API level'
+        required: false
+        default: '31'
+      ndk_version:
+        description: 'Android NDK version'
+        required: false
+        default: '27.2.12479018'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Initialize Paths
+        run: |
+          echo "ARTIFACT_DIR=${RUNNER_TEMP}/staging" >> "$GITHUB_ENV"
+          echo "BUILD_DIR=${RUNNER_TEMP}/build-mediatek" >> "$GITHUB_ENV"
+          echo "DIST_DIR=${GITHUB_WORKSPACE}/dist" >> "$GITHUB_ENV"
+
+      - name: Install Host Vulkan Headers and Shader Compilers
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libvulkan-dev \
+            spirv-headers \
+            glslang-tools \
+            glslc
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ inputs.ndk_version }}"
+
+      - name: Checkout llama.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ inputs.llama_ref || 'master' }}
+
+      - name: Set Build Metadata
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
+
+      - name: Configure CMake (ARM64 CPU + Vulkan GPU)
+        run: |
+          ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/${{ inputs.ndk_version }}"
+          NDK_SYSROOT="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          VULKAN_LIB="${NDK_SYSROOT}/usr/lib/aarch64-linux-android/${{ inputs.android_api }}/libvulkan.so"
+
+          if [ ! -f "${VULKAN_LIB}" ]; then
+            VULKAN_LIB=$(find "${NDK_SYSROOT}/usr/lib/aarch64-linux-android" -name "libvulkan.so" | sort -V | tail -n 1)
+          fi
+
+          # Assemble standalone Vulkan + SPIR-V headers for cross-compilation
+          VULKAN_INC_DIR="${RUNNER_TEMP}/vulkan-headers"
+          mkdir -p "${VULKAN_INC_DIR}"
+          cp -rL /usr/include/vulkan "${VULKAN_INC_DIR}/"
+          [ -d "/usr/include/vk_video" ] && cp -rL /usr/include/vk_video "${VULKAN_INC_DIR}/"
+          [ -d "/usr/include/spirv" ] && cp -rL /usr/include/spirv "${VULKAN_INC_DIR}/"
+          cp -L "${NDK_SYSROOT}/usr/include/vulkan/vulkan_android.h" "${VULKAN_INC_DIR}/vulkan/"
+
+          SPIRV_HEADERS_DIR=$(dirname "$(find /usr -name "SPIRV-HeadersConfig.cmake" | head -n 1)")
+
+          # Dimensity 1200-AI supports ARMv8.2-A with DotProd & FP16
+          cmake -B "${BUILD_DIR}" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="android-${{ inputs.android_api }}" \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16" \
+            -DGGML_VULKAN=ON \
+            -DGGML_OPENMP=ON \
+            -DVulkan_INCLUDE_DIR="${VULKAN_INC_DIR}" \
+            -DVulkan_LIBRARY="${VULKAN_LIB}" \
+            -DSPIRV-Headers_DIR="${SPIRV_HEADERS_DIR}" \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_WEBUI=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=ON
+
+      - name: Build Binaries
+        run: |
+          cmake --build "${BUILD_DIR}" \
+            --target llama-cli llama-server llama-bench llama-gguf-split llama-mtmd-cli llama-quantize \
+            --parallel "$(nproc)"
+
+      - name: Package Binaries and Shared Libraries
+        run: |
+          rm -rf "${ARTIFACT_DIR}"
+          mkdir -p "${ARTIFACT_DIR}/bin" "${ARTIFACT_DIR}/lib"
+
+          for bin in llama-cli llama-server llama-bench llama-gguf-split llama-mtmd-cli llama-quantize; do
+            if [ -f "${BUILD_DIR}/bin/${bin}" ]; then
+              cp -L "${BUILD_DIR}/bin/${bin}" "${ARTIFACT_DIR}/bin/"
+            fi
+          done
+
+          # Copy built ggml/llama shared libraries
+          find "${BUILD_DIR}" -name "*.so" -exec cp -L {} "${ARTIFACT_DIR}/lib/" \;
+
+          # Copy NDK runtime libraries (libc++_shared.so & libomp.so) required on device
+          ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/${{ inputs.ndk_version }}"
+          find "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64" \
+            \( -name "libc++_shared.so" -o -name "libomp.so" \) \
+            -path "*/aarch64/*" \
+            -exec cp -L {} "${ARTIFACT_DIR}/lib/" \;
+
+          cat << 'EOF' > "${ARTIFACT_DIR}/run.sh"
+          #!/system/bin/sh
+
+          SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:/vendor/lib64:/system/vendor/lib64:$LD_LIBRARY_PATH"
+
+          if [ -z "${1}" ]; then
+            echo "Usage: ./run.sh <binary_name> [args...]"
+            echo "Example: ./run.sh llama-cli --list-devices"
+            exit 1
+          fi
+
+          BIN="${1}"
+          shift
+          exec "${SCRIPT_DIR}/bin/${BIN}" "$@"
+          EOF
+          sed -i 's/^          //' "${ARTIFACT_DIR}/run.sh"
+          chmod +x "${ARTIFACT_DIR}/run.sh"
+
+      - name: Create Tarball and SHA256 in dist/
+        run: |
+          mkdir -p "${DIST_DIR}"
+          ARCHIVE_NAME="llama-cpp-android-mediatek-vulkan-${SHORT_SHA}.tar.gz"
+          ARCHIVE_PATH="${DIST_DIR}/${ARCHIVE_NAME}"
+
+          tar --owner=1000 --group=1000 --numeric-owner \
+            -czvf "${ARCHIVE_PATH}" -C "${ARTIFACT_DIR}" .
+
+          (cd "${DIST_DIR}" && sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256")
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-cpp-android-mediatek-vulkan-${{ env.SHORT_SHA }}
+          path: dist/*
+          retention-days: 14
