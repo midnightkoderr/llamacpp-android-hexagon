@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+
+export LD_LIBRARY_PATH="${HOME}/llama.cpp/lib:${LD_LIBRARY_PATH}"
+
+export ADSP_LIBRARY_PATH="${HOME}/llama.cpp/lib;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
+
+export PATH="${HOME}/llama.cpp/bin:${PATH}"

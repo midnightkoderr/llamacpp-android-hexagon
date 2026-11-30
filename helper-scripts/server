@@ -1,0 +1,129 @@
+#!/data/data/com.termux/files/usr/bin/bash
+
+set -euo pipefail
+
+info() { echo -e "\n[INFO]  $*"; }
+die()  { echo -e "\n[ERROR] $*" >&2; exit 1; }
+
+[[ -d /data/data/com.termux ]] || die "Must run inside Termux."
+
+# Cap default threads to performance cores on 8-core Snapdragon SoCs (avoids efficiency core bottleneck)
+TOTAL_CORES=$(nproc 2>/dev/null || echo 4)
+THREADS=$(( TOTAL_CORES >= 8 ? 5 : TOTAL_CORES ))
+PORT=8080
+CONTEXT=2048
+MODELS_DIR="${MODELS_DIR:-${HOME}/llm-models}"
+
+mapfile -t models < <(find -L "${MODELS_DIR}" -maxdepth 2 -name "*.gguf" 2>/dev/null | sort)
+[[ ${#models[@]} -eq 0 ]] && die "No .gguf models found in ${MODELS_DIR}"
+
+echo "============================================"
+echo "  llama.cpp Server Launcher"
+echo "============================================"
+echo ""
+echo "Available models:"
+for i in "${!models[@]}"; do
+  printf "  [%d] %s\n" "$((i+1))" "$(basename "${models[$i]}")"
+done
+echo ""
+read -rp "Pick a model [1-${#models[@]}]: " _pick
+
+[[ "${_pick}" =~ ^[0-9]+$ ]] && (( _pick >= 1 && _pick <= ${#models[@]} )) \
+  || die "Invalid selection."
+
+MODEL="${models[$(( _pick - 1 ))]}"
+info "Selected: $(basename "${MODEL}")"
+
+# --- Backend / Device Selection ---
+echo ""
+echo "Detecting hardware backends..."
+DEVICE_LIST=$(llama-server --list-devices 2>/dev/null || true)
+
+VULKAN_DEV=$(echo "${DEVICE_LIST}" | grep -oE 'Vulkan[0-9]+' | head -n 1 || true)
+OPENCL_DEV=$(echo "${DEVICE_LIST}" | grep -oE '(GPUOpenCL|OpenCL[0-9]*)' | head -n 1 || true)
+NPU_DEV=$(echo "${DEVICE_LIST}"    | grep -oE 'HTP[0-9]+' | head -n 1 || true)
+
+echo ""
+echo "Select compute backend:"
+echo "  [1] CPU only"
+echo "  [2] GPU - Vulkan  (${VULKAN_DEV:-not detected})"
+echo "  [3] GPU - OpenCL  (${OPENCL_DEV:-not detected})"
+echo "  [4] NPU - Hexagon (${NPU_DEV:-not detected})"
+echo ""
+read -rp "Pick backend [1-4] (default 1): " _backend
+_backend="${_backend:-1}"
+
+BACKEND_NAME="CPU"
+EXTRA_ARGS=(--device none --n-gpu-layers 0)
+
+case "${_backend}" in
+  1)
+    BACKEND_NAME="CPU"
+    EXTRA_ARGS=(--device none --n-gpu-layers 0)
+    ;;
+  2)
+    DEV="${VULKAN_DEV:-Vulkan0}"
+    BACKEND_NAME="GPU (Vulkan: ${DEV})"
+    EXTRA_ARGS=(--device "${DEV}" --n-gpu-layers 99)
+    ;;
+  3)
+    DEV="${OPENCL_DEV:-GPUOpenCL}"
+    BACKEND_NAME="GPU (OpenCL: ${DEV})"
+    EXTRA_ARGS=(--device "${DEV}" --n-gpu-layers 99)
+    ;;
+  4)
+    DEV="${NPU_DEV:-HTP0}"
+    BACKEND_NAME="NPU (Hexagon: ${DEV})"
+    EXTRA_ARGS=(--device "${DEV}" --n-gpu-layers 99)
+    ;;
+  *)
+    die "Invalid backend selection."
+    ;;
+esac
+
+# Optional layer override for hardware accelerators
+if [[ "${_backend}" != "1" ]]; then
+  read -rp "Layers to offload [99 = all]: " _ngl
+  if [[ -n "${_ngl}" ]]; then
+    [[ "${_ngl}" =~ ^[0-9]+$ ]] || die "Layer count must be a number."
+    EXTRA_ARGS=(--device "${DEV}" --n-gpu-layers "${_ngl}")
+  fi
+fi
+
+read -rp "Context size [${CONTEXT}]: " _ctx
+[[ -n "${_ctx}" ]] && CONTEXT="${_ctx}"
+
+read -rp "CPU Threads [${THREADS}]: " _threads
+[[ -n "${_threads}" ]] && THREADS="${_threads}"
+
+read -rp "Port [${PORT}]: " _port
+[[ -n "${_port}" ]] && PORT="${_port}"
+
+echo ""
+echo "============================================"
+echo "  Starting llama-server"
+echo "  Model:   $(basename "${MODEL}")"
+echo "  Backend: ${BACKEND_NAME}"
+echo "  Context: ${CONTEXT} tokens"
+echo "  Threads: ${THREADS}"
+echo "  URL:     http://127.0.0.1:${PORT}"
+echo "============================================"
+echo ""
+
+exec llama-server \
+  --model "${MODEL}" \
+  --ctx-size "${CONTEXT}" \
+  --threads "${THREADS}" \
+  --threads-batch "${THREADS}" \
+  --batch-size 512 \
+  --ubatch-size 256 \
+  --flash-attn on \
+  --cache-type-k q8_0 \
+  --cache-type-v q8_0 \
+  --parallel 1 \
+  --no-webui \
+  --no-warmup \
+  --load-mode none \
+  --port "${PORT}" \
+  --host 127.0.0.1 \
+  "${EXTRA_ARGS[@]}"
