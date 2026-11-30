@@ -121,8 +121,16 @@ jobs:
           ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/${{ inputs.ndk_version }}"
           find "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64" \
             \( -name "libc++_shared.so" -o -name "libomp.so" \) \
-            -path "*/aarch64/*" \
+            -path "*/aarch64*" \
             -exec cp -L {} "${ARTIFACT_DIR}/lib/" \;
+
+          for lib in libc++_shared.so libomp.so; do
+            if [ -f "${ARTIFACT_DIR}/lib/${lib}" ]; then
+              echo "${lib}: found"
+            else
+              echo "${lib}: not found"
+            fi
+          done
 
           cat << 'EOF' > "${ARTIFACT_DIR}/run.sh"
           #!/system/bin/sh
