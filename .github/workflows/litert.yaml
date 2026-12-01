@@ -1,0 +1,128 @@
+name: Build Airgapped LiteRT-LM CLI & Server (CPU + GPU + Snapdragon NPU)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout self repo
+        uses: actions/checkout@v4
+
+      - name: Checkout LiteRT-LM
+        uses: actions/checkout@v4
+        with:
+          repository: google-ai-edge/LiteRT-LM
+          ref: main
+          path: LiteRT-LM
+
+      - name: Checkout cpp-httplib
+        uses: actions/checkout@v4
+        with:
+          repository: yhirose/cpp-httplib
+          ref: master
+          path: third_party/cpp-httplib
+          sparse-checkout: httplib.h
+
+      - name: Checkout nlohmann/json
+        uses: actions/checkout@v4
+        with:
+          repository: nlohmann/json
+          ref: develop
+          path: third_party/nlohmann-json
+          sparse-checkout: single_include/nlohmann/json.hpp
+
+      - name: Install Build Dependencies & Bazelisk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld python3-dev openjdk-17-jre-headless zlib1g-dev libssl-dev curl
+          sudo curl -fsSL https://github.com -o /usr/local/bin/bazel
+          sudo chmod +x /usr/local/bin/bazel
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28b
+
+      - name: Setup Rust for Android
+        run: |
+          rustup target add aarch64-linux-android
+          NDK_BIN="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${NDK_BIN}/aarch64-linux-android28-clang" >> $GITHUB_ENV
+          echo "CC_aarch64_linux_android=${NDK_BIN}/aarch64-linux-android28-clang" >> $GITHUB_ENV
+          echo "CXX_aarch64_linux_android=${NDK_BIN}/aarch64-linux-android28-clang++" >> $GITHUB_ENV
+          echo "AR_aarch64_linux_android=${NDK_BIN}/llvm-ar" >> $GITHUB_ENV
+
+      - name: Build LiteRT-LM CLI, C-API & Qualcomm NPU Dispatch (Bazel)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cd LiteRT-LM
+          bazel build --config=android_arm64 \
+            //runtime/engine:litert_lm_main \
+            //c:litert_lm \
+            @litert//litert/vendors/qualcomm/dispatch:dispatch_api_so
+
+      - name: Compile Standalone C++ Server (litert_lm_server)
+        run: |
+          NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}"
+          NDK_SYSROOT="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          ${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++ \
+            -O3 -std=c++20 \
+            -Ithird_party/cpp-httplib \
+            -Ithird_party/nlohmann-json/single_include/nlohmann \
+            -Ithird_party/nlohmann-json/single_include \
+            -ILiteRT-LM \
+            server.cpp \
+            -ldl -pthread -shared-libstdc++ \
+            -Wl,-rpath,'$ORIGIN' \
+            -o litert_lm_server
+
+          mkdir -p dist
+          cp "${NDK_SYSROOT}/usr/lib/aarch64-linux-android/libc++_shared.so" dist/
+
+      - name: Package Airgapped Bundle & Smart Launcher
+        run: |
+          mkdir -p dist
+
+          # Copy CLI binary
+          cp -L LiteRT-LM/bazel-bin/runtime/engine/litert_lm_main dist/
+
+          # Copy standalone server
+          cp litert_lm_server dist/
+
+          # Copy LiteRT-LM C-API shared library & Qualcomm NPU dispatch plugin
+          find -L LiteRT-LM/bazel-bin/c -name "*.so" -exec cp -L {} dist/ \;
+          find -L LiteRT-LM/bazel-bin/external -name "libLiteRtDispatch_Qualcomm.so" -exec cp -L {} dist/ \;
+
+          # Copy any prebuilt Android arm64 GPU/accelerator runtime libraries
+          if [ -d "LiteRT-LM/prebuilt/android_arm64" ]; then
+            cp LiteRT-LM/prebuilt/android_arm64/*.so dist/ || true
+          fi
+
+          # Copy proprietary Qualcomm QNN libraries if placed in qnn_libs/ in your repo
+          if [ -d "qnn_libs" ]; then
+            cp qnn_libs/*.so dist/ || true
+          fi
+
+          # Create smart launcher script that sets library paths for NPU + GPU
+          cat << 'EOF' > dist/run_litert.sh
+          #!/system/bin/sh
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR:/vendor/lib64:/system/lib64:$LD_LIBRARY_PATH"
+          export ADSP_LIBRARY_PATH="$DIR;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
+          exec "$@"
+          EOF
+          chmod +x dist/run_litert.sh
+
+          ls -lh dist/
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: litert-lm-airgapped-arm64-npu
+          path: dist/
