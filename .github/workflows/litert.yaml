@@ -63,7 +63,7 @@ jobs:
           cd LiteRT-LM
           bazel build --config=android_arm64 \
             //runtime/engine:litert_lm_main \
-            //c:litert_lm \
+            //c:litert-lm \
             @litert//litert/vendors/qualcomm/dispatch:dispatch_api_so
 
       - name: Compile Standalone C++ Server (litert_lm_server)
@@ -96,8 +96,17 @@ jobs:
           cp litert_lm_server dist/
 
           # Copy LiteRT-LM C-API shared library & Qualcomm NPU dispatch plugin
-          find -L LiteRT-LM/bazel-bin/c -name "*.so" -exec cp -L {} dist/ \;
+          find -L LiteRT-LM/bazel-bin/c \( -name "*.so" -o -name "*.a" \) -exec cp -L {} dist/ \;
           find -L LiteRT-LM/bazel-bin/external -name "libLiteRtDispatch_Qualcomm.so" -exec cp -L {} dist/ \;
+
+          echo "Bazel outputs under bazel-bin/c:"
+          find -L LiteRT-LM/bazel-bin/c -maxdepth 2 -type f | head -50
+
+          # Fail early if the C-API library or NPU dispatch plugin is missing
+          ls dist/*litert*lm*.so dist/*litert*lm*.a >/dev/null 2>&1 \
+            || { echo "ERROR: no LiteRT-LM C-API library found in dist/"; exit 1; }
+          ls dist/libLiteRtDispatch_Qualcomm.so >/dev/null 2>&1 \
+            || echo "WARNING: Qualcomm dispatch library not found in dist/"
 
           # Copy any prebuilt Android arm64 GPU/accelerator runtime libraries
           if [ -d "LiteRT-LM/prebuilt/android_arm64" ]; then
