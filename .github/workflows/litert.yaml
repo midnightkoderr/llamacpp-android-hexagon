@@ -113,20 +113,24 @@ jobs:
 
           # Copy LiteRT-LM C-API shared library & Qualcomm NPU dispatch plugin
           find -L LiteRT-LM/bazel-bin/c \( -name "*.so" -o -name "*.a" \) -exec cp -fL {} dist/ \;
-          find -L LiteRT-LM/bazel-bin/external -name "libLiteRtDispatch_Qualcomm.so" -exec cp -fL {} dist/ \;
+          find -L LiteRT-LM/bazel-bin -name "*Dispatch*Qualcomm*.so" -exec cp -fL {} dist/ \;
+          find -L LiteRT-LM/bazel-bin -name "*dispatch_api*.so" -exec cp -fL {} dist/ \;
 
           echo "Bazel outputs under bazel-bin/c:"
           find -L LiteRT-LM/bazel-bin/c -maxdepth 2 -type f | head -50
 
           # Fail early if the C-API library or NPU dispatch plugin is missing
-          ls dist/*litert*lm*.so dist/*litert*lm*.a >/dev/null 2>&1 \
-            || { echo "ERROR: no LiteRT-LM C-API library found in dist/"; exit 1; }
-          ls dist/libLiteRtDispatch_Qualcomm.so >/dev/null 2>&1 \
-            || echo "WARNING: Qualcomm dispatch library not found in dist/"
+          if [ -z "$(find dist -maxdepth 1 \( -name '*litert*lm*.so' -o -name '*litert*lm*.a' \))" ]; then
+            echo "ERROR: no LiteRT-LM C-API library found in dist/"; exit 1
+          fi
+          if [ -z "$(find dist -maxdepth 1 \( -name '*Dispatch*Qualcomm*.so' -o -name '*dispatch_api*.so' \))" ]; then
+            echo "WARNING: Qualcomm dispatch library not found in dist/"
+            find -L LiteRT-LM/bazel-bin -name "*ispatch*.so" | head -20
+          fi
 
           # Copy any prebuilt Android arm64 GPU/accelerator runtime libraries
           if [ -d "LiteRT-LM/prebuilt/android_arm64" ]; then
-            cp LiteRT-LM/prebuilt/android_arm64/*.so dist/ || true
+            cp -fL LiteRT-LM/prebuilt/android_arm64/*.so dist/ || true
           fi
 
           # Copy proprietary Qualcomm QNN libraries if placed in qnn_libs/ in your repo
