@@ -16,6 +16,7 @@ jobs:
           repository: google-ai-edge/LiteRT-LM
           ref: main
           path: LiteRT-LM
+          lfs: true
 
       - name: Checkout cpp-httplib
         uses: actions/checkout@v4
@@ -55,6 +56,17 @@ jobs:
           echo "CXX_aarch64_linux_android=${NDK_BIN}/aarch64-linux-android28-clang++" >> $GITHUB_ENV
           echo "AR_aarch64_linux_android=${NDK_BIN}/llvm-ar" >> $GITHUB_ENV
 
+      - name: Cache Bazel (disk, repository, and output base)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel-disk
+            ~/.cache/bazel-repo
+          key: bazel-${{ runner.os }}-${{ hashFiles('LiteRT-LM/WORKSPACE', 'LiteRT-LM/MODULE.bazel', 'LiteRT-LM/.bazelversion') }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-${{ runner.os }}-${{ hashFiles('LiteRT-LM/WORKSPACE', 'LiteRT-LM/MODULE.bazel', 'LiteRT-LM/.bazelversion') }}-
+            bazel-${{ runner.os }}-
+
       - name: Build LiteRT-LM CLI, C-API & Qualcomm NPU Dispatch (Bazel)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -62,6 +74,10 @@ jobs:
         run: |
           cd LiteRT-LM
           bazel build --config=android_arm64 \
+            --disk_cache=$HOME/.cache/bazel-disk \
+            --repository_cache=$HOME/.cache/bazel-repo \
+            --jobs=$(nproc) \
+            --show_progress_rate_limit=30 \
             //runtime/engine:litert_lm_main \
             //c:litert-lm \
             @litert//litert/vendors/qualcomm/dispatch:dispatch_api_so
