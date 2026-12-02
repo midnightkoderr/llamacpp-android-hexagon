@@ -106,14 +106,14 @@ jobs:
           mkdir -p dist
 
           # Copy CLI binary
-          cp -L LiteRT-LM/bazel-bin/runtime/engine/litert_lm_main dist/
+          cp -fL LiteRT-LM/bazel-bin/runtime/engine/litert_lm_main dist/
 
           # Copy standalone server
           cp litert_lm_server dist/
 
           # Copy LiteRT-LM C-API shared library & Qualcomm NPU dispatch plugin
-          find -L LiteRT-LM/bazel-bin/c \( -name "*.so" -o -name "*.a" \) -exec cp -L {} dist/ \;
-          find -L LiteRT-LM/bazel-bin/external -name "libLiteRtDispatch_Qualcomm.so" -exec cp -L {} dist/ \;
+          find -L LiteRT-LM/bazel-bin/c \( -name "*.so" -o -name "*.a" \) -exec cp -fL {} dist/ \;
+          find -L LiteRT-LM/bazel-bin/external -name "libLiteRtDispatch_Qualcomm.so" -exec cp -fL {} dist/ \;
 
           echo "Bazel outputs under bazel-bin/c:"
           find -L LiteRT-LM/bazel-bin/c -maxdepth 2 -type f | head -50
