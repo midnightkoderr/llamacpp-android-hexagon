@@ -94,7 +94,7 @@ jobs:
             -Ithird_party/nlohmann-json/single_include \
             -ILiteRT-LM \
             server.cpp \
-            -ldl -pthread -shared-libstdc++ \
+            -ldl -pthread \
             -Wl,-rpath,'$ORIGIN' \
             -o litert_lm_server
 
